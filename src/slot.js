@@ -55,8 +55,17 @@ async function isGroupAdmin(env, chatId, userId) {
 
 // هم‌خوان با ضدلینک: اگه کانال اجباری فعاله، دایس عضو‌نشده‌ها حساب نمی‌شه
 async function eligible(env, msg) {
-  const row = await env.DB.prepare("SELECT config_json FROM group_settings WHERE chat_id=?")
-    .bind(String(msg.chat.id)).first();
+  // group_settings belongs to anti-link deployments and may not exist in this bot's D1.
+  // Its absence must not prevent slot dice from being processed.
+  let row = null;
+  try {
+    row = await env.DB.prepare("SELECT config_json FROM group_settings WHERE chat_id=?")
+      .bind(String(msg.chat.id)).first();
+  } catch (error) {
+    console.log("slot membership settings unavailable; allowing dice", error?.message || String(error));
+    return true;
+  }
+
   let cfg = {};
   try { cfg = JSON.parse(row?.config_json || "{}"); } catch {}
   if (!cfg.channel) return true;
