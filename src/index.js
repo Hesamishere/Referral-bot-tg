@@ -504,7 +504,7 @@ async function showAdminReferralUsers(chatId, env, messageId, page = 0) {
 تعداد معرف‌ها: ${total}
 صفحه ${safePage + 1} از ${pages}
 
-${lines.join("\\n\\n") || "هنوز رفرالی ثبت نشده."}
+${lines.join("\n\n") || "هنوز رفرالی ثبت نشده."}
 
 برای مشاهده جزئیات پاداش‌های هر کاربر، روی دکمه‌اش بزن.`,
     env, { inline_keyboard: buttons });
@@ -544,7 +544,7 @@ async function showAdminUserRewards(chatId, env, messageId, referrerId) {
 پاداش لغوشده: ${stats?.revoked_reward || 0}
 
 جزئیات دعوت‌ها (حداکثر ۴۰ مورد اخیر):
-${details.join("\\n\\n") || "موردی وجود ندارد."}`,
+${details.join("\n\n") || "موردی وجود ندارد."}`,
     env, { inline_keyboard: [[{ text: "⬅️ بازگشت به آمار رفرال", callback_data: "a:referrals:0" }]] });
 }
 
@@ -580,7 +580,7 @@ async function showAdminAllRewards(chatId, env, messageId, page = 0) {
 تعداد کل رکوردها: ${total}
 صفحه ${safePage + 1} از ${pages}
 
-${lines.join("\\n\\n") || "هنوز پاداشی ثبت نشده."}`,
+${lines.join("\n\n") || "هنوز پاداشی ثبت نشده."}`,
     env, { inline_keyboard: buttons });
 }
 
