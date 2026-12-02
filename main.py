@@ -2,14 +2,14 @@ import logging
 import os
 import secrets
 import sqlite3
-from pathlib import Path
+from contextlib import contextmanager
 
 from dotenv import load_dotenv
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatMemberStatus
 from telegram.ext import (
     Application, CallbackQueryHandler, ChatMemberHandler, CommandHandler,
-    ContextTypes, MessageHandler, filters,
+    ContextTypes,
 )
 
 load_dotenv()
@@ -30,10 +30,18 @@ MEMBER_STATUSES = {
 }
 
 
+@contextmanager
 def db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=20)
     conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def init_db():
@@ -204,7 +212,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "SELECT referrer_id FROM referral_codes WHERE token=?", (payload,)
                 ).fetchone()
                 if code and code["referrer_id"] != user.id:
-                    reward = int(get_setting("reward", str(DEFAULT_REWARD)))
+                    setting = con.execute("SELECT value FROM settings WHERE key='reward'").fetchone()
+                    reward = int(setting["value"]) if setting else DEFAULT_REWARD
                     con.execute(
                         "INSERT OR IGNORE INTO referrals(invitee_id, referrer_id, reward) VALUES(?, ?, ?)",
                         (user.id, code["referrer_id"], reward),
@@ -254,7 +263,7 @@ async def credit_referral(invitee_id):
             "UPDATE referrals SET status='credited', credited_at=CURRENT_TIMESTAMP WHERE invitee_id=? AND status='pending'",
             (invitee_id,),
         )
-        if con.total_changes == 0:
+        if con.execute("SELECT changes()").fetchone()[0] != 1:
             return False
         con.execute("UPDATE users SET points=points+? WHERE user_id=?", (row["reward"], row["referrer_id"]))
         con.execute(
@@ -276,7 +285,7 @@ async def revoke_referral(invitee_id):
             "UPDATE referrals SET status='revoked', revoked_at=CURRENT_TIMESTAMP WHERE invitee_id=? AND status='credited'",
             (invitee_id,),
         )
-        if con.total_changes == 0:
+        if con.execute("SELECT changes()").fetchone()[0] != 1:
             return False
         con.execute("UPDATE users SET points=points-? WHERE user_id=?", (row["reward"], row["referrer_id"]))
         con.execute(
@@ -288,11 +297,11 @@ async def revoke_referral(invitee_id):
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
     user_id = query.from_user.id
     data = query.data or ""
 
     if data == "my_link":
+        await query.answer()
         token = get_or_create_code(user_id)
         me = await context.bot.get_me()
         link = f"https://t.me/{me.username}?start={token}"
@@ -304,6 +313,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "rewards":
+        await query.answer()
         with db() as con:
             row = con.execute(
                 "SELECT points FROM users WHERE user_id=?", (user_id,)
@@ -325,6 +335,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "home":
+        await query.answer()
         await query.edit_message_text(home_text(query.from_user.first_name), reply_markup=main_keyboard())
         return
 
@@ -342,6 +353,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if int(data.split(":", 1)[1]) != row["captcha_answer"]:
                 await query.answer("پاسخ اشتباه است؛ دوباره تلاش کن.", show_alert=True)
                 return
+            await query.answer()
             con.execute(
                 "UPDATE users SET captcha_passed=1, captcha_a=NULL, captcha_b=NULL, captcha_answer=NULL WHERE user_id=?",
                 (user_id,),
@@ -359,15 +371,18 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "SELECT status FROM referrals WHERE invitee_id=?", (user_id,)
             ).fetchone()
         if not referral or referral["status"] != "pending":
+            await query.answer()
             await query.edit_message_text("دعوت فعالی برای این حساب پیدا نشد.")
             return
         if not row or not row["captcha_passed"]:
+            await query.answer()
             await query.edit_message_text("ابتدا باید کپچا را حل کنی.")
             return
         ok, reason = await check_all_memberships(user_id, context)
         if not ok:
             await query.answer(reason, show_alert=True)
             return
+        await query.answer()
         credited = await credit_referral(user_id)
         await query.edit_message_text(
             "🎉 عضویت‌ها تأیید شد. دعوت تو با موفقیت ثبت شد!"
@@ -517,7 +532,7 @@ def main():
     if not TOKEN:
         raise RuntimeError("BOT_TOKEN در فایل .env تنظیم نشده است.")
     init_db()
-    app = Application.builder().token(TOKEN).build()
+    app = Application.builder().token(TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("admin", admin_command))
     app.add_handler(CommandHandler("adddest", adddest))
