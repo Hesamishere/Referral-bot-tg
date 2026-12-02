@@ -3,15 +3,14 @@ import worker from "./index.js";
 import { handleSlotUpdate } from "./slot.js";
 
 export default {
-  scheduled: (event, env, ctx) => worker.scheduled(event, env, ctx),
-
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
 
+    // مسیر وب‌هوک فعلی بات اصلی /telegram است.
     if (
       request.method === "POST" &&
-      url.pathname === "/webhook" &&
+      url.pathname === "/telegram" &&
       env.WEBHOOK_SECRET &&
       secret === env.WEBHOOK_SECRET
     ) {
@@ -24,7 +23,9 @@ export default {
             )
           );
         }
-      } catch {}
+      } catch (e) {
+        console.log("slot update parse error", e?.message || String(e));
+      }
     }
 
     return worker.fetch(request, env, ctx);
