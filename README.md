@@ -33,7 +33,7 @@ After deploying, set the webhook to:
 https://YOUR-WORKER.workers.dev/telegram
 ```
 
-Use the same value configured as `WEBHOOK_SECRET` as Telegram's `secret_token`. Subscribe to `message`, `callback_query`, and `chat_member` updates.
+Use the same value configured as `WEBHOOK_SECRET` as Telegram's `secret_token`. Subscribe to `message`, `callback_query`, `chat_member`, and `my_chat_member` updates. The `my_chat_member` update lets the bot automatically register a channel/group when it is added or promoted to administrator. For private destinations, the bot must have permission to create invite links.
 
 ## User commands
 
