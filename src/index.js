@@ -149,7 +149,7 @@ async function issueCaptcha(chatId, userId, env) {
 
 async function completeReferral(userId, env) {
   const user = await getUser(userId, env);
-  if (!user || user.captcha_passed) return;
+  if (!user) return;
   const missing = await missingMemberships(userId, env);
   if (missing.length) return;
 
