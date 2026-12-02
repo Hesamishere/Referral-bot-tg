@@ -1,43 +1,70 @@
-# Referral Bot Telegram — Cloudflare Edition
+# Referral Bot (Cloudflare Workers + D1)
 
-نسخه جدید ربات از ابتدا برای Cloudflare Workers طراحی می‌شود. اجرای بات با Telegram Webhook است و اطلاعات در Cloudflare D1 ذخیره می‌شوند؛ هیچ Polling یا SQLite محلی وجود ندارد.
+Telegram referral bot running on Cloudflare Workers with a D1 database.
 
-## ساختار
+## Required bindings and secrets
 
-- `src/index.js`: ورودی Worker و دریافت امن Webhook
-- `migrations/`: ساختار دیتابیس D1
-- `wrangler.toml`: تنظیمات Worker و اتصال D1
+- D1 binding: `DB` → `referral-bot-db`
+- Secret: `BOT_TOKEN`
+- Secret: `WEBHOOK_SECRET`
+- Variable: `ADMIN_IDS` — comma-separated numeric Telegram user IDs allowed to use admin commands.
 
-## راه‌اندازی Cloudflare
+Never commit bot tokens or webhook secrets to Git.
 
-1. در Cloudflare یک D1 Database با نام `referral-bot-db` بسازید.
-2. مقدار `database_id` برگشتی را در `wrangler.toml` جایگزین `REPLACE_WITH_D1_DATABASE_ID` کنید.
-3. از مسیر تنظیمات Worker، دو Secret بسازید:
-   - `BOT_TOKEN`: توکن ربات از BotFather
-   - `WEBHOOK_SECRET`: یک رشته تصادفی امن شامل حروف انگلیسی و اعداد و `_` یا `-`
-4. در ریشه پروژه اجرا کنید:
+## Database migrations
+
+The initial schema is in `migrations/0001_init.sql`. Referral triggers and captcha storage are in `migrations/0002_referral_triggers.sql`.
+
+Apply the new migration once, after the initial migration, using the Cloudflare D1 SQL Console (paste the full contents of `0002_referral_triggers.sql`), or with Wrangler:
 
 ```bash
-npm install
 npx wrangler d1 migrations apply referral-bot-db --remote
-npx wrangler deploy
 ```
 
-5. پس از Deploy، آدرس Worker را بردارید. آدرس Webhook برابر است با:
-   `https://YOUR-WORKER.workers.dev/telegram`
+## Deploy
 
-6. Webhook تلگرام را با همان Secret ثبت کنید. دستور نمونه (توکن و Secret را فقط در محیط امن خودتان قرار دهید):
+Deploy the Worker from this repository using Cloudflare Workers Builds or Wrangler.
 
-```bash
-curl -X POST "https://api.telegram.org/bot$BOT_TOKEN/setWebhook" \
-  -H "content-type: application/json" \
-  -d '{"url":"https://YOUR-WORKER.workers.dev/telegram","secret_token":"YOUR_WEBHOOK_SECRET","allowed_updates":["message","callback_query","chat_member"]}'
+## Register Telegram webhook
+
+After deploying, set the webhook to:
+
+```
+https://YOUR-WORKER.workers.dev/telegram
 ```
 
-برای دریافت رویدادهای خروج از کانال/گروه، ربات باید در مقصد ادمین باشد و `chat_member` در `allowed_updates` باقی بماند.
+Use the same value configured as `WEBHOOK_SECRET` as Telegram's `secret_token`. Subscribe to `message`, `callback_query`, and `chat_member` updates.
 
-## وضعیت فعلی
+## User commands
 
-Webhook receiver، بررسی Secret Token، جلوگیری از پردازش تکراری updateها و پاسخ اولیه به `/start` و `/help` آماده‌اند. منطق کامل رفرال، کپچا، عضویت اجباری و پنل سودو در مراحل بعدی اضافه می‌شوند.
+- `/start` — register and complete required membership/captcha.
+- `/referral` — get a personal referral link.
+- `/points` — view points.
+- `/help` — help.
+- `/id` — show numeric Telegram ID.
 
-**امنیت:** توکن ربات و Webhook Secret را داخل GitHub یا پیام چت قرار ندهید؛ فقط به‌عنوان Cloudflare Secrets ثبت کنید.
+New invitees receive a referral record only when they are first registered through a valid `/start ref_...` payload. The referrer receives the configured reward after the invitee passes the one-time captcha and is a member of every enabled destination.
+
+## Admin setup and commands
+
+Set `ADMIN_IDS` in Worker Settings → Variables and Secrets to one or more numeric Telegram user IDs, separated by commas. A user can get their numeric ID by sending `/id` to the bot.
+
+- `/admin` — command list.
+- `/addchannel CHAT_ID | JOIN_URL | TITLE` — add or update a required destination.
+- `/channels` — list destinations.
+- `/delchannel CHAT_ID` — remove a destination.
+- `/setreward NUMBER` — set reward for future referrals.
+- `/stats` — basic statistics.
+- `/user USER_ID` — inspect a user.
+- `/pointsadd USER_ID AMOUNT REASON` — adjust points (positive or negative).
+
+The bot must be an administrator in every required channel/group with permission to receive membership updates and inspect membership. Configure a public invite link for each destination.
+
+## Membership and reward rules
+
+- All enabled destinations are required before captcha completion.
+- Captcha is completed once per user.
+- Existing users cannot become referrals retroactively.
+- Self-referrals and duplicate referrals are rejected.
+- Leaving **any** enabled required destination after a referral reward was credited revokes that referral once. The D1 trigger deducts the original reward and records a point-log entry.
+- Telegram must send `chat_member` updates; the bot needs administrator privileges in each destination.
