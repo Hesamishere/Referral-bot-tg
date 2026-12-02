@@ -381,7 +381,10 @@ async function showInviteeDetails(chatId, ownerId, inviteeId, env, messageId) {
 وضعیت: ${status}
 مقدار پاداش: ${row.reward} امتیاز
 تاریخ ورود: ${row.created_at || "—"}`,
-    env, { inline_keyboard: [[{ text: "⬅️ بازگشت به دعوت‌شدگان", callback_data: "u:invites:0" }]] });
+    env, { inline_keyboard: [
+      [{ text: "👤 مشاهده پروفایل تلگرام", url: row.username ? `https://t.me/${row.username}` : `tg://user?id=${row.invitee_id}` }],
+      [{ text: "⬅️ بازگشت به دعوت‌شدگان", callback_data: "u:invites:0" }],
+    ] });
 }
 
 async function showUserProfile(chatId, userId, env, messageId) {
