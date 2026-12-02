@@ -1,66 +1,43 @@
-# Referral Bot Telegram
+# Referral Bot Telegram — Cloudflare Edition
 
-ربات دعوت دوستان با امتیازدهی، کپچای ریاضی، عضویت اجباری و لغو امتیاز هنگام خروج از مقصدهای اجباری.
+نسخه جدید ربات از ابتدا برای Cloudflare Workers طراحی می‌شود. اجرای بات با Telegram Webhook است و اطلاعات در Cloudflare D1 ذخیره می‌شوند؛ هیچ Polling یا SQLite محلی وجود ندارد.
 
-## راه‌اندازی
+## ساختار
 
-1. Python 3.10 یا جدیدتر نصب باشد.
-2. محیط مجازی بسازید و وابستگی‌ها را نصب کنید:
+- `src/index.js`: ورودی Worker و دریافت امن Webhook
+- `migrations/`: ساختار دیتابیس D1
+- `wrangler.toml`: تنظیمات Worker و اتصال D1
 
-```bash
-python -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-```
+## راه‌اندازی Cloudflare
 
-3. فایل نمونه را کپی کنید و مقادیر آن را تکمیل کنید:
-
-```bash
-cp .env.example .env
-```
-
-- `BOT_TOKEN`: توکن ربات از BotFather
-- `SUDO_IDS`: شناسه عددی تلگرام سودوها، با کاما جدا شود
-- `DEFAULT_REWARD`: امتیاز دعوت جدید (پیش‌فرض ۲)
-
-4. اجرا:
+1. در Cloudflare یک D1 Database با نام `referral-bot-db` بسازید.
+2. مقدار `database_id` برگشتی را در `wrangler.toml` جایگزین `REPLACE_WITH_D1_DATABASE_ID` کنید.
+3. از مسیر تنظیمات Worker، دو Secret بسازید:
+   - `BOT_TOKEN`: توکن ربات از BotFather
+   - `WEBHOOK_SECRET`: یک رشته تصادفی امن شامل حروف انگلیسی و اعداد و `_` یا `-`
+4. در ریشه پروژه اجرا کنید:
 
 ```bash
-python main.py
+npm install
+npx wrangler d1 migrations apply referral-bot-db --remote
+npx wrangler deploy
 ```
 
-## فرمان‌های سودو
+5. پس از Deploy، آدرس Worker را بردارید. آدرس Webhook برابر است با:
+   `https://YOUR-WORKER.workers.dev/telegram`
 
-- `/admin` نمایش راهنمای پنل
-- `/adddest <chat_id> <join_url> <title>` افزودن مقصد اجباری
-- `/removedest <chat_id>` حذف مقصد
-- `/destinations` نمایش مقصدها
-- `/setreward <number>` تغییر امتیاز دعوت‌های جدید
-- `/stats` آمار کلی
-- `/user <telegram_id>` جزئیات کاربر
+6. Webhook تلگرام را با همان Secret ثبت کنید. دستور نمونه (توکن و Secret را فقط در محیط امن خودتان قرار دهید):
 
-نمونه:
-
-```
-/adddest -1001234567890 https://t.me/example کانال_اصلی
+```bash
+curl -X POST "https://api.telegram.org/bot$BOT_TOKEN/setWebhook" \
+  -H "content-type: application/json" \
+  -d '{"url":"https://YOUR-WORKER.workers.dev/telegram","secret_token":"YOUR_WEBHOOK_SECRET","allowed_updates":["message","callback_query","chat_member"]}'
 ```
 
-## دسترسی‌های لازم
+برای دریافت رویدادهای خروج از کانال/گروه، ربات باید در مقصد ادمین باشد و `chat_member` در `allowed_updates` باقی بماند.
 
-- ربات باید در همه مقصدهای اجباری عضو و ادمین باشد.
-- برای کانال‌ها و گروه‌ها، مجوز مشاهده/مدیریت اعضا را فعال کنید تا رویدادهای خروج به ربات برسند.
-- در تنظیمات حریم خصوصی ربات و تنظیمات دریافت آپدیت‌ها، دریافت رویدادهای `chat_member` باید ممکن باشد.
-- مقصد خصوصی باید لینک دعوت معتبر داشته باشد؛ شناسه چت را به صورت عددی و معمولاً با پیشوند `-100` وارد کنید.
+## وضعیت فعلی
 
-## رفتار رفرال
+Webhook receiver، بررسی Secret Token، جلوگیری از پردازش تکراری updateها و پاسخ اولیه به `/start` و `/help` آماده‌اند. منطق کامل رفرال، کپچا، عضویت اجباری و پنل سودو در مراحل بعدی اضافه می‌شوند.
 
-- فقط کاربری که قبلاً در پایگاه داده ربات ثبت نشده باشد می‌تواند دعوت‌شده محسوب شود.
-- کپچا فقط یک بار در شروع فرایند رفرال پرسیده می‌شود.
-- ثبت امتیاز بعد از حل کپچا و تأیید عضویت در تمام مقصدهای فعال انجام می‌شود.
-- خروج از حتی یکی از مقصدها پس از ثبت دعوت، امتیاز را فقط یک بار لغو می‌کند.
-- عضویت مجدد، امتیاز لغوشده را بازنمی‌گرداند.
-- امتیاز دعوت‌های قبلی با تغییر تنظیم امتیاز تغییر نمی‌کند.
-
-## نکته درباره کاربران قدیمی
-
-این نسخه پایگاه داده تازه‌ای ایجاد می‌کند. در نتیجه «کاربر قدیمی» به معنی کاربری است که قبلاً در همین پایگاه داده ثبت شده باشد. اگر ربات قبلاً کاربران داشته و فهرست شناسه‌های آن‌ها موجود است، باید قبل از راه‌اندازی نهایی به جدول users وارد شوند تا نتوانند به عنوان دعوت‌شده جدید ثبت شوند.
+**امنیت:** توکن ربات و Webhook Secret را داخل GitHub یا پیام چت قرار ندهید؛ فقط به‌عنوان Cloudflare Secrets ثبت کنید.
