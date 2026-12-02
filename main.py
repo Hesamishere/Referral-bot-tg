@@ -399,10 +399,18 @@ async def chat_member_update(update: Update, context: ContextTypes.DEFAULT_TYPE)
     old_status = change.old_chat_member.status
     new_status = change.new_chat_member.status
     if old_status in MEMBER_STATUSES and new_status not in MEMBER_STATUSES:
+        chat_id = str(change.chat.id)
+        with db() as con:
+            required = con.execute(
+                "SELECT 1 FROM destinations WHERE chat_id=? AND enabled=1",
+                (chat_id,),
+            ).fetchone()
+        if not required:
+            return
         invitee_id = change.new_chat_member.user.id
         revoked = await revoke_referral(invitee_id)
         if revoked:
-            log.info("Referral reward revoked for invitee %s", invitee_id)
+            log.info("Referral reward revoked for invitee %s from destination %s", invitee_id, chat_id)
 
 
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
