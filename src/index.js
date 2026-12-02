@@ -193,24 +193,20 @@ async function handleStart(message, env) {
           "INSERT OR IGNORE INTO referrals(invitee_id, referrer_id, reward, status) VALUES (?, ?, ?, 'pending')"
         ).bind(user.id, referrer.referrer_id, reward).run();
 
-        // Notify configured admins only when a genuinely new referral row was created.
+        // Notify the referrer, not admins, only for a newly created referral.
         if (referralInsert.meta?.changes > 0) {
           const username = user.username ? `@${user.username}` : "ندارد";
           const notification =
-            `🆕 رفرال جدید ثبت شد
+            `🎉 یک نفر با لینک دعوتت وارد ربات شد!
 
 👤 نام: ${user.first_name || "—"}
 🔗 یوزرنیم: ${username}
-🆔 آیدی دعوت‌شده: ${user.id}
-🎯 آیدی معرف: ${referrer.referrer_id}
-🎁 پاداش: ${reward} امتیاز
-⏳ وضعیت: در انتظار تکمیل عضویت و کپچا`;
-
-          for (const adminId of adminIds(env)) {
-            await send(adminId, notification, env).catch(error => {
-              console.error("Could not notify admin about new referral", adminId, error);
-            });
-          }
+🆔 آیدی عددی: ${user.id}
+🎁 پاداش احتمالی: ${reward} امتیاز
+⏳ وضعیت: پس از تکمیل عضویت و کپچا به امتیازاتت اضافه می‌شه.`;
+          await send(referrer.referrer_id, notification, env).catch(error => {
+            console.error("Could not notify referrer about new referral", referrer.referrer_id, error);
+          });
         }
       }
     }
@@ -444,7 +440,9 @@ function adminPanelKeyboard() {
   return { inline_keyboard: [
     [{ text: "📊 آمار کلی", callback_data: "a:stats" }, { text: "📢 مدیریت مقصدها", callback_data: "a:channels" }],
     [{ text: "💰 تنظیم پاداش", callback_data: "a:reward" }, { text: "📋 دستورات مدیریتی", callback_data: "a:commands" }],
-    [{ text: "👥 کاربران", callback_data: "a:users" }],
+    [{ text: "👥 آمار رفرال کاربران", callback_data: "a:referrals:0" }],
+    [{ text: "🎁 فهرست کامل پاداش‌ها", callback_data: "a:rewards:0" }],
+    [{ text: "👤 کاربران", callback_data: "a:users" }],
   ] };
 }
 
@@ -467,6 +465,124 @@ async function showAdminPanel(chatId, env, messageId) {
     env, adminPanelKeyboard());
 }
 
+
+async function showAdminReferralUsers(chatId, env, messageId, page = 0) {
+  const pageSize = 7;
+  const totalRow = await env.DB.prepare(
+    "SELECT COUNT(*) AS total FROM (SELECT referrer_id FROM referrals GROUP BY referrer_id)"
+  ).first();
+  const total = Number(totalRow?.total || 0);
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.max(0, Math.min(Number(page) || 0, pages - 1));
+  const rows = await env.DB.prepare(
+    "SELECT r.referrer_id, u.first_name, u.username, " +
+    "COUNT(*) AS total, " +
+    "SUM(CASE WHEN r.status='credited' THEN 1 ELSE 0 END) AS credited, " +
+    "SUM(CASE WHEN r.status='pending' THEN 1 ELSE 0 END) AS pending, " +
+    "SUM(CASE WHEN r.status='revoked' THEN 1 ELSE 0 END) AS revoked, " +
+    "SUM(CASE WHEN r.status='credited' THEN r.reward ELSE 0 END) AS earned " +
+    "FROM referrals r LEFT JOIN users u ON u.user_id=r.referrer_id " +
+    "GROUP BY r.referrer_id ORDER BY total DESC LIMIT ? OFFSET ?"
+  ).bind(pageSize, safePage * pageSize).all();
+  const buttons = (rows.results || []).map((r, i) => [{
+    text: `${i + safePage * pageSize + 1}. ${(r.first_name || "کاربر").slice(0, 18)} | ${r.total} دعوت | ${r.earned} امتیاز`,
+    callback_data: `a:userrewards:${r.referrer_id}`,
+  }]);
+  const nav = [];
+  if (safePage > 0) nav.push({ text: "◀️ قبلی", callback_data: `a:referrals:${safePage - 1}` });
+  if (safePage + 1 < pages) nav.push({ text: "بعدی ▶️", callback_data: `a:referrals:${safePage + 1}` });
+  if (nav.length) buttons.push(nav);
+  buttons.push([{ text: "⬅️ پنل مدیریت", callback_data: "a:home" }]);
+  const lines = (rows.results || []).map((r, i) =>
+    `${i + safePage * pageSize + 1}) ${r.first_name || "کاربر"} — ID: ${r.referrer_id}
+کل: ${r.total} | موفق: ${r.credited || 0} | در انتظار: ${r.pending || 0} | لغوشده: ${r.revoked || 0}
+پاداش فعال: ${r.earned || 0}`
+  );
+  return editOrSend(chatId, messageId,
+    `📊 آمار رفرال کاربران
+
+تعداد معرف‌ها: ${total}
+صفحه ${safePage + 1} از ${pages}
+
+${lines.join("\\n\\n") || "هنوز رفرالی ثبت نشده."}
+
+برای مشاهده جزئیات پاداش‌های هر کاربر، روی دکمه‌اش بزن.`,
+    env, { inline_keyboard: buttons });
+}
+
+async function showAdminUserRewards(chatId, env, messageId, referrerId) {
+  const user = await getUser(referrerId, env);
+  if (!user) return editOrSend(chatId, messageId, "کاربر پیدا نشد.", env,
+    { inline_keyboard: [[{ text: "⬅️ بازگشت", callback_data: "a:referrals:0" }]] });
+  const stats = await env.DB.prepare(
+    "SELECT COUNT(*) AS total, " +
+    "SUM(CASE WHEN status='credited' THEN reward ELSE 0 END) AS credited_reward, " +
+    "SUM(CASE WHEN status='pending' THEN reward ELSE 0 END) AS pending_reward, " +
+    "SUM(CASE WHEN status='revoked' THEN reward ELSE 0 END) AS revoked_reward " +
+    "FROM referrals WHERE referrer_id=?"
+  ).bind(referrerId).first();
+  const rows = await env.DB.prepare(
+    "SELECT r.invitee_id, r.reward, r.status, r.created_at, u.first_name, u.username " +
+    "FROM referrals r LEFT JOIN users u ON u.user_id=r.invitee_id " +
+    "WHERE r.referrer_id=? ORDER BY r.created_at DESC LIMIT 40"
+  ).bind(referrerId).all();
+  const status = { credited: "ثبت‌شده", pending: "در انتظار", revoked: "لغوشده" };
+  const details = (rows.results || []).map((r, i) =>
+    `${i + 1}. ${r.first_name || "کاربر"} (${r.username ? "@" + r.username : r.invitee_id})
+پاداش: ${r.reward} | وضعیت: ${status[r.status] || r.status} | تاریخ: ${r.created_at || "—"}`
+  );
+  return editOrSend(chatId, messageId,
+    `🎁 پاداش‌های کاربر
+
+نام: ${user.first_name || "—"}
+شناسه: ${referrerId}
+موجودی فعلی: ${user.points}
+
+کل دعوت‌ها: ${stats?.total || 0}
+پاداش ثبت‌شده: ${stats?.credited_reward || 0}
+پاداش در انتظار: ${stats?.pending_reward || 0}
+پاداش لغوشده: ${stats?.revoked_reward || 0}
+
+جزئیات دعوت‌ها (حداکثر ۴۰ مورد اخیر):
+${details.join("\\n\\n") || "موردی وجود ندارد."}`,
+    env, { inline_keyboard: [[{ text: "⬅️ بازگشت به آمار رفرال", callback_data: "a:referrals:0" }]] });
+}
+
+async function showAdminAllRewards(chatId, env, messageId, page = 0) {
+  const pageSize = 8;
+  const totalRow = await env.DB.prepare("SELECT COUNT(*) AS total FROM referrals").first();
+  const total = Number(totalRow?.total || 0);
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.max(0, Math.min(Number(page) || 0, pages - 1));
+  const rows = await env.DB.prepare(
+    "SELECT r.referrer_id, r.invitee_id, r.reward, r.status, r.created_at, " +
+    "u.first_name AS referrer_name, v.first_name AS invitee_name " +
+    "FROM referrals r LEFT JOIN users u ON u.user_id=r.referrer_id " +
+    "LEFT JOIN users v ON v.user_id=r.invitee_id " +
+    "ORDER BY r.created_at DESC LIMIT ? OFFSET ?"
+  ).bind(pageSize, safePage * pageSize).all();
+  const status = { credited: "ثبت‌شده ✅", pending: "در انتظار ⏳", revoked: "لغوشده ↩️" };
+  const lines = (rows.results || []).map((r, i) =>
+    `${i + safePage * pageSize + 1}. معرف: ${r.referrer_name || "—"} (ID: ${r.referrer_id})
+دعوت‌شده: ${r.invitee_name || "—"} (ID: ${r.invitee_id})
+پاداش: ${r.reward} امتیاز | ${status[r.status] || r.status}
+تاریخ: ${r.created_at || "—"}`
+  );
+  const nav = [];
+  if (safePage > 0) nav.push({ text: "◀️ قبلی", callback_data: `a:rewards:${safePage - 1}` });
+  if (safePage + 1 < pages) nav.push({ text: "بعدی ▶️", callback_data: `a:rewards:${safePage + 1}` });
+  const buttons = [];
+  if (nav.length) buttons.push(nav);
+  buttons.push([{ text: "⬅️ پنل مدیریت", callback_data: "a:home" }]);
+  return editOrSend(chatId, messageId,
+    `🎁 فهرست کامل پاداش‌های رفرال
+
+تعداد کل رکوردها: ${total}
+صفحه ${safePage + 1} از ${pages}
+
+${lines.join("\\n\\n") || "هنوز پاداشی ثبت نشده."}`,
+    env, { inline_keyboard: buttons });
+}
 
 async function adminCommand(message, env) {
   const chatId = message.chat.id;
@@ -621,10 +737,14 @@ async function handleCallback(query, env) {
       await answerCallback(query.id, "دسترسی مدیر ندارید.", env, true);
       return;
     }
-    const action = query.data.split(":")[1];
+    const parts = query.data.split(":");
+    const action = parts[1];
     await answerCallback(query.id, "انجام شد.", env);
     const chatId = query.message.chat.id;
     const messageId = query.message.message_id;
+    if (action === "referrals") return showAdminReferralUsers(chatId, env, messageId, parts[2]);
+    if (action === "userrewards") return showAdminUserRewards(chatId, env, messageId, parts[2]);
+    if (action === "rewards") return showAdminAllRewards(chatId, env, messageId, parts[2]);
     if (action === "home") return showAdminPanel(chatId, env, messageId);
     if (action === "stats") return showAdminPanel(chatId, env, messageId);
     if (action === "channels") {
