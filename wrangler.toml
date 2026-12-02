@@ -5,5 +5,5 @@ compatibility_date = "2026-12-02"
 [[d1_databases]]
 binding = "DB"
 database_name = "referral-bot-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "cede3da6-2bc4-49ed-ac69-5fa9126f314c"
 migrations_dir = "migrations"
