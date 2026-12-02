@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import contextmanager
 
 from dotenv import load_dotenv
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatMemberStatus
 from telegram.ext import (
     Application, CallbackQueryHandler, ChatMemberHandler, CommandHandler,
@@ -105,6 +105,15 @@ def get_setting(key, fallback=None):
 
 def is_sudo(user_id):
     return user_id in SUDO_IDS
+
+
+def is_chat_member(member):
+    if member.status in MEMBER_STATUSES:
+        return True
+    return (
+        member.status == ChatMemberStatus.RESTRICTED
+        and bool(getattr(member, "is_member", False))
+    )
 
 
 def main_keyboard():
@@ -241,7 +250,7 @@ async def check_all_memberships(user_id, context):
     for dest in destinations:
         try:
             member = await context.bot.get_chat_member(chat_id=dest["chat_id"], user_id=user_id)
-            if member.status not in MEMBER_STATUSES:
+            if not is_chat_member(member):
                 missing.append(dest["title"])
         except Exception as exc:
             log.warning("Membership check failed for %s: %s", dest["chat_id"], exc)
@@ -398,7 +407,7 @@ async def chat_member_update(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
     old_status = change.old_chat_member.status
     new_status = change.new_chat_member.status
-    if old_status in MEMBER_STATUSES and new_status not in MEMBER_STATUSES:
+    if is_chat_member(change.old_chat_member) and not is_chat_member(change.new_chat_member):
         chat_id = str(change.chat.id)
         with db() as con:
             required = con.execute(
@@ -531,8 +540,8 @@ async def user_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def post_init(application: Application):
     await application.bot.set_my_commands([
-        ("start", "شروع ربات"),
-        ("admin", "پنل مدیریت (سودو)"),
+        BotCommand("start", "شروع ربات"),
+        BotCommand("admin", "پنل مدیریت (سودو)"),
     ])
 
 
