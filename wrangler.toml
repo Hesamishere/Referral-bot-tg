@@ -1,0 +1,9 @@
+name = "referral-bot-tg"
+main = "src/index.js"
+compatibility_date = "2026-12-02"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "referral-bot-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
