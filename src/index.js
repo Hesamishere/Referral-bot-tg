@@ -384,6 +384,59 @@ async function handleCallback(query, env) {
   }
 }
 
+async function handleMyChatMember(update, env) {
+  const event = update.my_chat_member;
+  if (!event?.chat || !event?.new_chat_member) return;
+
+  const chat = event.chat;
+  const status = event.new_chat_member.status;
+  const activeAdmin = status === "administrator" || status === "creator";
+  const supported = ["channel", "supergroup", "group"].includes(chat.type);
+  if (!supported) return;
+
+  if (!activeAdmin) {
+    await env.DB.prepare("UPDATE destinations SET enabled=0 WHERE chat_id=?")
+      .bind(String(chat.id)).run();
+    return;
+  }
+
+  let joinUrl = chat.username ? `https://t.me/${chat.username}` : "";
+  if (!joinUrl) {
+    try {
+      const invite = await tg("createChatInviteLink", {
+        chat_id: chat.id,
+        name: "Referral bot membership",
+      }, env);
+      joinUrl = invite.invite_link;
+    } catch (error) {
+      console.error("Could not create invite link for chat", chat.id, error);
+      for (const adminId of adminIds(env)) {
+        await send(adminId,
+          `ربات در «${chat.title || "گروه/کانال"}» ادمین شد، اما نتوانست لینک عضویت بسازد. دسترسی ساخت لینک دعوت را به ربات بده.`,
+          env
+        ).catch(() => {});
+      }
+      return;
+    }
+  }
+
+  const title = chat.title || chat.username || String(chat.id);
+  await env.DB.prepare(
+    "INSERT INTO destinations(chat_id, title, join_url, enabled) VALUES (?, ?, ?, 1) " +
+    "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, join_url=excluded.join_url, enabled=1"
+  ).bind(String(chat.id), title, joinUrl).run();
+
+  for (const adminId of adminIds(env)) {
+    await send(adminId,
+      `یک مقصد عضویت به‌صورت خودکار اضافه شد:
+${title}
+شناسه: ${chat.id}
+برای مشاهده فهرست: /channels`,
+      env
+    ).catch(() => {});
+  }
+}
+
 async function handleChatMember(update, env) {
   const event = update.chat_member;
   if (!event?.new_chat_member?.user) return;
@@ -407,6 +460,10 @@ async function handleChatMember(update, env) {
 }
 
 async function processUpdate(update, env) {
+  if (update.my_chat_member) {
+    await handleMyChatMember(update, env);
+    return;
+  }
   if (update.chat_member) {
     await handleChatMember(update, env);
     return;
