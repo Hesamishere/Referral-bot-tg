@@ -189,9 +189,29 @@ async function handleStart(message, env) {
       if (referrer && Number(referrer.referrer_id) !== Number(user.id)) {
         const rewardRow = await env.DB.prepare("SELECT value FROM settings WHERE key='reward'").first();
         const reward = Math.max(0, Number(rewardRow?.value || 2));
-        await env.DB.prepare(
+        const referralInsert = await env.DB.prepare(
           "INSERT OR IGNORE INTO referrals(invitee_id, referrer_id, reward, status) VALUES (?, ?, ?, 'pending')"
         ).bind(user.id, referrer.referrer_id, reward).run();
+
+        // Notify configured admins only when a genuinely new referral row was created.
+        if (referralInsert.meta?.changes > 0) {
+          const username = user.username ? `@${user.username}` : "ندارد";
+          const notification =
+            `🆕 رفرال جدید ثبت شد
+
+👤 نام: ${user.first_name || "—"}
+🔗 یوزرنیم: ${username}
+🆔 آیدی دعوت‌شده: ${user.id}
+🎯 آیدی معرف: ${referrer.referrer_id}
+🎁 پاداش: ${reward} امتیاز
+⏳ وضعیت: در انتظار تکمیل عضویت و کپچا`;
+
+          for (const adminId of adminIds(env)) {
+            await send(adminId, notification, env).catch(error => {
+              console.error("Could not notify admin about new referral", adminId, error);
+            });
+          }
+        }
       }
     }
   }
