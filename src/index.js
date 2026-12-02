@@ -198,7 +198,7 @@ async function handleStart(message, env) {
 
   const current = await getUser(user.id, env);
   if (current?.captcha_passed) {
-    await send(message.chat.id, "خوش برگشتی! برای دریافت لینک اختصاصی دعوتت دستور /referral رو بزن.\nبرای راهنما: /help", env);
+    await showMainPanel(message.chat.id, user.id, env);
     return;
   }
   if (await promptMembership(message.chat.id, user.id, env)) {
@@ -242,6 +242,209 @@ async function handlePoints(message, env) {
     : "ابتدا /start رو بزن.", env);
 }
 
+function mainPanelKeyboard() {
+  return { inline_keyboard: [
+    [{ text: "🎁 پاداش‌های من", callback_data: "u:rewards" }, { text: "🔗 لینک دعوت", callback_data: "u:link" }],
+    [{ text: "👥 دعوت‌شدگان", callback_data: "u:invites:0" }, { text: "👤 پروفایل", callback_data: "u:profile" }],
+    [{ text: "📊 آمار من", callback_data: "u:stats" }, { text: "❔ راهنما", callback_data: "u:help" }],
+  ] };
+}
+
+async function editOrSend(chatId, messageId, text, env, replyMarkup) {
+  if (messageId) {
+    try {
+      return await tg("editMessageText", {
+        chat_id: chatId, message_id: messageId, text,
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+      }, env);
+    } catch (error) {
+      console.error("editMessageText failed; sending a new message", error);
+    }
+  }
+  return send(chatId, text, env, replyMarkup ? { reply_markup: replyMarkup } : {});
+}
+
+async function showMainPanel(chatId, userId, env, messageId) {
+  const user = await getUser(userId, env);
+  if (!user) return editOrSend(chatId, messageId, "ابتدا /start رو بزن.", env);
+  if (!user.captcha_passed) {
+    return editOrSend(chatId, messageId, "برای فعال شدن پنل، ابتدا عضویت و تأیید هویت رو کامل کن.", env);
+  }
+  const name = user.first_name || "کاربر";
+  const text = `سلام ${name} 👋
+
+به پنل اختصاصی دعوتت خوش اومدی.
+
+💰 موجودی امتیاز: ${user.points}
+از دکمه‌های زیر برای مدیریت دعوت‌ها و مشاهده وضعیت حسابت استفاده کن.`;
+  return editOrSend(chatId, messageId, text, env, mainPanelKeyboard());
+}
+
+async function showUserRewards(chatId, userId, env, messageId) {
+  const user = await getUser(userId, env);
+  const reward = await env.DB.prepare("SELECT value FROM settings WHERE key='reward'").first();
+  const stats = await env.DB.prepare(
+    "SELECT COUNT(*) AS total, " +
+    "SUM(CASE WHEN status='credited' THEN reward ELSE 0 END) AS earned, " +
+    "SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending, " +
+    "SUM(CASE WHEN status='revoked' THEN 1 ELSE 0 END) AS revoked " +
+    "FROM referrals WHERE referrer_id=?"
+  ).bind(userId).first();
+  return editOrSend(chatId, messageId,
+    `🎁 پاداش‌های من
+
+💰 امتیاز قابل‌استفاده: ${user?.points || 0}
+🏅 مجموع پاداش دعوت‌های فعال: ${stats?.earned || 0}
+⏳ دعوت‌های در انتظار: ${stats?.pending || 0}
+↩️ پاداش‌های لغوشده: ${stats?.revoked || 0}
+
+پاداش هر دعوت موفق جدید: ${Number(reward?.value || 2)} امتیاز
+
+پاداش زمانی ثبت می‌شه که کاربر جدید عضویت همه مقصدها و تأیید هویت رو کامل کنه.`,
+    env, { inline_keyboard: [[{ text: "⬅️ بازگشت به پنل", callback_data: "u:home" }]] });
+}
+
+async function showUserLink(chatId, userId, env, messageId) {
+  const user = await getUser(userId, env);
+  if (!user?.captcha_passed) {
+    return editOrSend(chatId, messageId, "برای دریافت لینک، اول /start رو کامل کن.", env,
+      { inline_keyboard: [[{ text: "⬅️ بازگشت", callback_data: "u:home" }]] });
+  }
+  const link = await referralLink(userId, env);
+  const reward = await env.DB.prepare("SELECT value FROM settings WHERE key='reward'").first();
+  return editOrSend(chatId, messageId,
+    `🔗 لینک اختصاصی دعوت تو
+
+${link}
+
+هر کاربر جدیدی که با این لینک وارد بشه و مراحل عضویت و تأیید رو کامل کنه، ${Number(reward?.value || 2)} امتیاز برای تو ثبت می‌شه.
+
+لینکت رو برای دوستانت بفرست:`,
+    env, { inline_keyboard: [
+      [{ text: "📤 اشتراک‌گذاری لینک", url: `https://t.me/share/url?url=${encodeURIComponent(link)}` }],
+      [{ text: "⬅️ بازگشت به پنل", callback_data: "u:home" }],
+    ] });
+}
+
+async function showUserInvites(chatId, userId, env, messageId, page = 0) {
+  const pageSize = 6;
+  const totalRow = await env.DB.prepare("SELECT COUNT(*) AS total FROM referrals WHERE referrer_id=?")
+    .bind(userId).first();
+  const total = Number(totalRow?.total || 0);
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.max(0, Math.min(Number(page) || 0, pages - 1));
+  const rows = await env.DB.prepare(
+    "SELECT r.invitee_id, r.status, r.reward, r.created_at, u.first_name, u.username " +
+    "FROM referrals r LEFT JOIN users u ON u.user_id=r.invitee_id " +
+    "WHERE r.referrer_id=? ORDER BY r.created_at DESC LIMIT ? OFFSET ?"
+  ).bind(userId, pageSize, safePage * pageSize).all();
+  const labels = { credited: "✅ پاداش ثبت‌شده", pending: "⏳ در انتظار تکمیل", revoked: "↩️ لغوشده" };
+  const buttons = (rows.results || []).map((r, i) => [{
+    text: `${i + 1 + safePage * pageSize}. ${(r.first_name || "کاربر").slice(0, 22)} — ${labels[r.status] || r.status}`,
+    callback_data: `u:invite:${r.invitee_id}`,
+  }]);
+  if (!total) {
+    buttons.push([{ text: "🔗 دریافت لینک دعوت", callback_data: "u:link" }]);
+  }
+  const nav = [];
+  if (safePage > 0) nav.push({ text: "◀️ قبلی", callback_data: `u:invites:${safePage - 1}` });
+  if (safePage + 1 < pages) nav.push({ text: "بعدی ▶️", callback_data: `u:invites:${safePage + 1}` });
+  if (nav.length) buttons.push(nav);
+  buttons.push([{ text: "⬅️ بازگشت به پنل", callback_data: "u:home" }]);
+  const text = total
+    ? `👥 دعوت‌شدگان تو
+
+تعداد کل: ${total}
+صفحه ${safePage + 1} از ${pages}
+
+برای دیدن جزئیات هر دعوت‌شده روی نامش بزن.`
+    : "هنوز کسی با لینک اختصاصی تو وارد ربات نشده. لینک دعوتت رو برای دوستانت بفرست!";
+  return editOrSend(chatId, messageId, text, env, { inline_keyboard: buttons });
+}
+
+async function showInviteeDetails(chatId, ownerId, inviteeId, env, messageId) {
+  const row = await env.DB.prepare(
+    "SELECT r.invitee_id, r.status, r.reward, r.created_at, r.credited_at, " +
+    "u.first_name, u.username FROM referrals r JOIN users u ON u.user_id=r.invitee_id " +
+    "WHERE r.referrer_id=? AND r.invitee_id=?"
+  ).bind(ownerId, inviteeId).first();
+  if (!row) return editOrSend(chatId, messageId, "این دعوت‌شده در فهرست تو پیدا نشد.", env,
+    { inline_keyboard: [[{ text: "⬅️ بازگشت", callback_data: "u:invites:0" }]] });
+  const status = { credited: "پاداش ثبت شده ✅", pending: "در انتظار تکمیل مراحل ⏳", revoked: "پاداش لغو شده ↩️" }[row.status] || row.status;
+  const username = row.username ? `@${row.username}` : "ندارد";
+  return editOrSend(chatId, messageId,
+    `👤 اطلاعات دعوت‌شده
+
+نام: ${row.first_name || "—"}
+نام کاربری: ${username}
+شناسه تلگرام: ${row.invitee_id}
+وضعیت: ${status}
+مقدار پاداش: ${row.reward} امتیاز
+تاریخ ورود: ${row.created_at || "—"}`,
+    env, { inline_keyboard: [[{ text: "⬅️ بازگشت به دعوت‌شدگان", callback_data: "u:invites:0" }]] });
+}
+
+async function showUserProfile(chatId, userId, env, messageId) {
+  const user = await getUser(userId, env);
+  const username = user?.username ? `@${user.username}` : "تنظیم نشده";
+  return editOrSend(chatId, messageId,
+    `👤 پروفایل تو
+
+نام: ${user?.first_name || "—"}
+نام کاربری: ${username}
+شناسه تلگرام: ${userId}
+امتیاز: ${user?.points || 0}
+وضعیت حساب: ${user?.captcha_passed ? "فعال و تأییدشده ✅" : "در انتظار تأیید ⏳"}
+عضویت: ${user?.captcha_passed ? "تأیید شده" : "نیازمند تکمیل"}`,
+    env, { inline_keyboard: [[{ text: "⬅️ بازگشت به پنل", callback_data: "u:home" }]] });
+}
+
+async function showUserStats(chatId, userId, env, messageId) {
+  const row = await env.DB.prepare(
+    "SELECT COUNT(*) AS total, " +
+    "SUM(CASE WHEN status='credited' THEN 1 ELSE 0 END) AS credited, " +
+    "SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending, " +
+    "SUM(CASE WHEN status='revoked' THEN 1 ELSE 0 END) AS revoked " +
+    "FROM referrals WHERE referrer_id=?"
+  ).bind(userId).first();
+  return editOrSend(chatId, messageId,
+    `📊 آمار دعوت‌های تو
+
+👥 کل دعوت‌شدگان: ${row?.total || 0}
+✅ دعوت موفق: ${row?.credited || 0}
+⏳ در انتظار: ${row?.pending || 0}
+↩️ لغوشده: ${row?.revoked || 0}`,
+    env, { inline_keyboard: [[{ text: "⬅️ بازگشت به پنل", callback_data: "u:home" }]] });
+}
+
+function adminPanelKeyboard() {
+  return { inline_keyboard: [
+    [{ text: "📊 آمار کلی", callback_data: "a:stats" }, { text: "📢 مدیریت مقصدها", callback_data: "a:channels" }],
+    [{ text: "💰 تنظیم پاداش", callback_data: "a:reward" }, { text: "📋 دستورات مدیریتی", callback_data: "a:commands" }],
+    [{ text: "👥 کاربران", callback_data: "a:users" }],
+  ] };
+}
+
+async function showAdminPanel(chatId, env, messageId) {
+  const stats = await env.DB.prepare(
+    "SELECT (SELECT COUNT(*) FROM users) users, " +
+    "(SELECT COUNT(*) FROM referrals WHERE status='credited') credited, " +
+    "(SELECT COUNT(*) FROM referrals WHERE status='pending') pending, " +
+    "(SELECT COUNT(*) FROM destinations WHERE enabled=1) destinations"
+  ).first();
+  return editOrSend(chatId, messageId,
+    `🛠 پنل مدیریت ربات
+
+👤 کاربران: ${stats.users}
+✅ دعوت‌های موفق: ${stats.credited}
+⏳ دعوت‌های در انتظار: ${stats.pending}
+📢 مقصدهای فعال: ${stats.destinations}
+
+از بخش‌های زیر برای مدیریت ربات استفاده کن.`,
+    env, adminPanelKeyboard());
+}
+
+
 async function adminCommand(message, env) {
   const chatId = message.chat.id;
   const userId = message.from.id;
@@ -254,10 +457,7 @@ async function adminCommand(message, env) {
   }
 
   if (command === "/admin") {
-    await send(chatId,
-      "پنل مدیریت (دستوری)\n/channels - فهرست مقصدها\n/addchannel <chat_id> | <join_url> | <title> - افزودن مقصد\n/delchannel <chat_id> - حذف مقصد\n/setreward <number> - تغییر پاداش هر دعوت\n/stats - آمار کلی\n/user <user_id> - اطلاعات کاربر\n/pointsadd <user_id> <amount> <reason> - تغییر امتیاز",
-      env
-    );
+    await showAdminPanel(chatId, env);
   } else if (command === "/channels") {
     const rows = await destinations(env);
     await send(chatId, rows.length
@@ -360,12 +560,76 @@ async function handleCaptchaCallback(query, env) {
   await completeReferral(query.from.id, env);
   await answerCallback(query.id, "تأیید شد!", env);
   await send(query.message.chat.id,
-    "حساب تو با موفقیت فعال شد! 🎉\nبرای دریافت لینک دعوت اختصاصی /referral رو بزن.\nبرای دیدن امتیاز /points",
+    "حساب تو با موفقیت فعال شد! 🎉",
     env
   );
+  await showMainPanel(query.message.chat.id, query.from.id, env);
 }
 
 async function handleCallback(query, env) {
+  if (query.data?.startsWith("u:")) {
+    const [scope, action, value] = query.data.split(":");
+    const userId = query.from.id;
+    if (action !== "home") {
+      const user = await getUser(userId, env);
+      if (!user?.captcha_passed) {
+        await answerCallback(query.id, "ابتدا /start رو کامل کن.", env, true);
+        return;
+      }
+    }
+    await answerCallback(query.id, "انجام شد.", env);
+    const chatId = query.message.chat.id;
+    const messageId = query.message.message_id;
+    if (action === "home") return showMainPanel(chatId, userId, env, messageId);
+    if (action === "rewards") return showUserRewards(chatId, userId, env, messageId);
+    if (action === "link") return showUserLink(chatId, userId, env, messageId);
+    if (action === "invites") return showUserInvites(chatId, userId, env, messageId, value);
+    if (action === "invite") return showInviteeDetails(chatId, userId, value, env, messageId);
+    if (action === "profile") return showUserProfile(chatId, userId, env, messageId);
+    if (action === "stats") return showUserStats(chatId, userId, env, messageId);
+    if (action === "help") {
+      return editOrSend(chatId, messageId,
+        "راهنما\n۱) لینک اختصاصی‌ات رو برای دوستانت بفرست.\n۲) کاربر جدید باید با لینک تو وارد ربات بشه.\n۳) عضویت در همه مقصدها و کپچا رو کامل کنه.\n۴) بعد از تأیید، پاداش به حسابت اضافه می‌شه.\n\nاگر دعوت‌شده از هر مقصد اجباری خارج بشه، پاداش همان دعوت لغو می‌شه.",
+        env, { inline_keyboard: [[{ text: "⬅️ بازگشت به پنل", callback_data: "u:home" }]] });
+    }
+  }
+  if (query.data?.startsWith("a:")) {
+    if (!isAdmin(query.from.id, env)) {
+      await answerCallback(query.id, "دسترسی مدیر ندارید.", env, true);
+      return;
+    }
+    const action = query.data.split(":")[1];
+    await answerCallback(query.id, "انجام شد.", env);
+    const chatId = query.message.chat.id;
+    const messageId = query.message.message_id;
+    if (action === "home") return showAdminPanel(chatId, env, messageId);
+    if (action === "stats") return showAdminPanel(chatId, env, messageId);
+    if (action === "channels") {
+      const rows = await destinations(env);
+      const text = rows.length
+        ? "📢 مقصدهای فعال\n\n" + rows.map((x, i) => `${i + 1}. ${x.title}\nشناسه: ${x.chat_id}\n${x.join_url}`).join("\n\n")
+        : "هنوز مقصدی ثبت نشده.";
+      return editOrSend(chatId, messageId, text + "\n\nبرای افزودن یا حذف از /addchannel و /delchannel استفاده کن.",
+        env, { inline_keyboard: [[{ text: "⬅️ پنل مدیریت", callback_data: "a:home" }]] });
+    }
+    if (action === "reward") {
+      const reward = await env.DB.prepare("SELECT value FROM settings WHERE key='reward'").first();
+      return editOrSend(chatId, messageId,
+        `💰 پاداش هر دعوت جدید: ${Number(reward?.value || 2)} امتیاز\n\nبرای تغییر مقدار از دستور زیر استفاده کن:\n/setreward NUMBER`,
+        env, { inline_keyboard: [[{ text: "⬅️ پنل مدیریت", callback_data: "a:home" }]] });
+    }
+    if (action === "users") {
+      const users = await env.DB.prepare("SELECT COUNT(*) AS total FROM users").first();
+      return editOrSend(chatId, messageId,
+        `👥 تعداد کاربران ثبت‌شده: ${users?.total || 0}\nبرای مشاهده جزئیات: /user USER_ID`,
+        env, { inline_keyboard: [[{ text: "⬅️ پنل مدیریت", callback_data: "a:home" }]] });
+    }
+    if (action === "commands") {
+      return editOrSend(chatId, messageId,
+        "📋 دستورات مدیریتی\n/channels — فهرست مقصدها\n/addchannel CHAT_ID | JOIN_URL | TITLE — افزودن مقصد\n/delchannel CHAT_ID — حذف مقصد\n/setreward NUMBER — تغییر پاداش\n/stats — آمار کلی\n/user USER_ID — اطلاعات کاربر\n/pointsadd USER_ID AMOUNT REASON — تغییر امتیاز",
+        env, { inline_keyboard: [[{ text: "⬅️ پنل مدیریت", callback_data: "a:home" }]] });
+    }
+  }
   if (query.data === "check_join") {
     const missing = await missingMemberships(query.from.id, env);
     if (missing.length) {
@@ -479,8 +743,13 @@ async function processUpdate(update, env) {
   if (command === "/start") return handleStart(message, env);
   if (command === "/help") return showHelp(message.chat.id, env);
   if (command === "/id") return send(message.chat.id, `شناسه عددی تو: ${message.from.id}`, env);
-  if (command === "/referral") return handleReferral(message, env);
+  if (command === "/referral") {
+    const user = await getUser(message.from.id, env);
+    if (!user?.captcha_passed) return handleReferral(message, env);
+    return showUserLink(message.chat.id, message.from.id, env);
+  }
   if (command === "/points") return handlePoints(message, env);
+  if (command === "/panel" || command === "/menu") return showMainPanel(message.chat.id, message.from.id, env);
 
   if (["/admin", "/channels", "/addchannel", "/delchannel", "/setreward", "/stats", "/user", "/pointsadd"].includes(command)) {
     return adminCommand(message, env);
