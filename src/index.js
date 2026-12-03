@@ -69,7 +69,33 @@ async function getUser(userId, env) {
   return env.DB.prepare("SELECT * FROM users WHERE user_id = ?").bind(userId).first();
 }
 
+const MAIN_DESTINATION_ID = "-1003208880881";
+
+async function ensureMainDestination(env) {
+  const current = await env.DB.prepare(
+    "SELECT chat_id, title, join_url, enabled FROM destinations WHERE chat_id=?"
+  ).bind(MAIN_DESTINATION_ID).first();
+  if (current?.enabled === 1 && current.join_url) return current;
+
+  const chat = await tg("getChat", { chat_id: MAIN_DESTINATION_ID }, env);
+  let joinUrl = chat.username ? `https://t.me/${chat.username}` : "";
+  if (!joinUrl) {
+    const invite = await tg("createChatInviteLink", {
+      chat_id: MAIN_DESTINATION_ID,
+      name: "Referral required membership",
+    }, env);
+    joinUrl = invite.invite_link;
+  }
+  const title = chat.title || "کانال اصلی";
+  await env.DB.prepare(
+    "INSERT INTO destinations(chat_id, title, join_url, enabled) VALUES (?, ?, ?, 1) " +
+    "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, join_url=excluded.join_url, enabled=1"
+  ).bind(MAIN_DESTINATION_ID, title, joinUrl).run();
+  return { chat_id: MAIN_DESTINATION_ID, title, join_url: joinUrl, enabled: 1 };
+}
+
 async function destinations(env) {
+  await ensureMainDestination(env);
   const result = await env.DB.prepare(
     "SELECT chat_id, title, join_url FROM destinations WHERE enabled = 1 ORDER BY title"
   ).all();
@@ -616,6 +642,9 @@ async function adminCommand(message, env) {
     await send(chatId, "مقصد عضویت ذخیره شد. ربات باید در آن مقصد دسترسی ادمین و مشاهده اعضا داشته باشد.", env);
   } else if (command === "/delchannel") {
     if (!args[0]) return send(chatId, "فرمت: /delchannel <chat_id>", env);
+    if (String(args[0]) === MAIN_DESTINATION_ID) {
+      return send(chatId, "⛔ کانال اصلی مقصد ثابت ربات است و هیچ ادمینی اجازه حذف آن را ندارد.", env);
+    }
     await env.DB.prepare("DELETE FROM destinations WHERE chat_id=?").bind(args[0]).run();
     await send(chatId, "مقصد حذف شد.", env);
   } else if (command === "/setreward") {
@@ -750,9 +779,9 @@ async function handleCallback(query, env) {
     if (action === "channels") {
       const rows = await destinations(env);
       const text = rows.length
-        ? "📢 مقصدهای فعال\n\n" + rows.map((x, i) => `${i + 1}. ${x.title}\nشناسه: ${x.chat_id}\n${x.join_url}`).join("\n\n")
+        ? "📢 مقصدهای فعال\n\n" + rows.map((x, i) => `${i + 1}. ${x.title}${String(x.chat_id) === MAIN_DESTINATION_ID ? " 🔒 (ثابت)" : ""}\nشناسه: ${x.chat_id}\n${x.join_url}`).join("\n\n")
         : "هنوز مقصدی ثبت نشده.";
-      return editOrSend(chatId, messageId, text + "\n\nبرای افزودن یا حذف از /addchannel و /delchannel استفاده کن.",
+      return editOrSend(chatId, messageId, text + "\n\nکانال اصلی 🔒 قابل حذف نیست. برای مدیریت سایر مقصدها از /addchannel و /delchannel استفاده کن.",
         env, { inline_keyboard: [[{ text: "⬅️ پنل مدیریت", callback_data: "a:home" }]] });
     }
     if (action === "reward") {
@@ -802,6 +831,15 @@ async function handleMyChatMember(update, env) {
   if (!supported) return;
 
   if (!activeAdmin) {
+    if (String(chat.id) === MAIN_DESTINATION_ID) {
+      for (const adminId of adminIds(env)) {
+        await send(adminId,
+          "⚠️ ربات از کانال اصلی خارج یا از دسترسی ادمین خارج شده است. رکورد کانال حذف نمی‌شود، اما برای بررسی عضویت کاربران باید دوباره ربات را در کانال ادمین کنید.",
+          env
+        ).catch(() => {});
+      }
+      return;
+    }
     await env.DB.prepare("UPDATE destinations SET enabled=0 WHERE chat_id=?")
       .bind(String(chat.id)).run();
     return;
