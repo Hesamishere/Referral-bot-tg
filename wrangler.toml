@@ -8,3 +8,6 @@ binding = "DB"
 database_name = "referral-bot-db"
 database_id = "cede3da6-2bc4-49ed-ac69-5fa9126f314c"
 migrations_dir = "migrations"
+
+[vars]
+ADMIN_IDS = "6560363545"
